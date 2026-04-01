@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cyber Target - Space Edition</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #0a0f19;
+            font-family: 'Courier New', Courier, monospace;
+            user-select: none;
+        }
+        canvas {
+            display: block;
+            cursor: crosshair;
+        }
+        #hud {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 80px;
+            background: rgba(15, 25, 40, 0.85);
+            border-bottom: 2px solid #00b4ff;
+            display: flex;
+            justify-content: space-around;
+            align-items: center;
+            color: #fff;
+            box-sizing: border-box;
+            z-index: 10;
+        }
+        .hud-item {
+            font-size: 24px;
+            font-weight: bold;
+        }
+        #hits { color: #00ff96; text-shadow: 0 0 10px #00ff96; }
+        #misses { color: #ff3246; text-shadow: 0 0 10px #ff3246; }
+        #speed { color: #00b4ff; text-shadow: 0 0 10px #00b4ff; }
+    </style>
+</head>
+<body>
+
+    <div id="hud">
+        <div class="hud-item" id="hits">PEGADOS: 0</div>
+        <div class="hud-item" id="misses">FALLADOS: 0</div>
+        <div class="hud-item" id="speed">TIEMPO: 3.00s</div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // Ajustar tamaño de pantalla
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        // Audio Context (Generador de efectos de sonido sin archivos externos)
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playLaserSound(type) {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            if (type === 'hit') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(600, audioCtx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(50, audioCtx.currentTime + 0.1);
+                gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.1);
+            } else if (type === 'miss') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+                osc.frequency.linearRampToValueAtTime(50, audioCtx.currentTime + 0.2);
+                gain.gain.setValueAtTime(0.3, audioCtx.currentTime);
+                gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.2);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.2);
+            }
+        }
+
+        // Estado del juego
+        let hits = 0;
+        let misses = 0;
+        let maxLifetime = 3.0; // Empezamos más lento (3 seg)
+        let minLifetime = 0.6;
+        let accelerationRate = 0.04; // Aceleración más sutil
+
+        let target = null;
+        let particles = [];
+        let feedbacks = [];
+        let stars = [];
+
+        // Generar estrellas fijas y móviles para el espacio
+        for(let i=0; i<150; i++) {
+            stars.push({
+                x: Math.random() * canvas.width,
+                y: Math.random() * canvas.height,
+                size: Math.random() * 2,
+                speed: Math.random() * 0.5 + 0.1
+            });
+        }
+
+        class Target {
+            constructor() {
+                this.radius = 40;
+                this.x = Math.random() * (canvas.width - this.radius * 2) + this.radius;
+                this.y = Math.random() * (canvas.height - this.radius * 2 - 100) + this.radius + 100;
+                this.lifetime = maxLifetime;
+                this.timer = maxLifetime;
+                this.currentRadius = this.radius;
+            }
+            update(dt) {
+                this.timer -= dt;
+                this.currentRadius = this.radius * (this.timer / this.lifetime);
+            }
+            draw() {
+                if (this.currentRadius > 0) {
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.currentRadius + 8, 0, Math.PI * 2);
+                    ctx.fillStyle = 'rgba(0, 255, 150, 0.2)';
+                    ctx.fill();
+
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.currentRadius, 0, Math.PI * 2);
+                    ctx.fillStyle = '#00ff96';
+                    ctx.fill();
+
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.currentRadius / 2, 0, Math.PI * 2);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fill();
+                }
+            }
+        }
+
+        class Particle {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * 6 + 2;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+                this.radius = Math.random() * 3 + 1;
+                this.alpha = 1;
+            }
+            update() {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.alpha -= 0.03;
+            }
+            draw() {
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(0, 255, 150, ${this.alpha})`;
+                ctx.fill();
+            }
+        }
+
+        class Feedback {
+            constructor(x, y, text, color) {
+                this.x = x;
+                this.y = y;
+                this.text = text;
+                this.color = color;
+                this.alpha = 1;
+            }
+            update() {
+                this.y -= 1;
+                this.alpha -= 0.02;
+            }
+            draw() {
+                ctx.font = 'bold 20px Courier New';
+                ctx.fillStyle = `rgba(${this.color}, ${this.alpha})`;
+                ctx.fillText(this.text, this.x - 40, this.y);
+            }
+        }
+
+        function spawnTarget() {
+            target = new Target();
+        }
+        spawnTarget();
+
+        // Detectar Clics
+        window.addEventListener('mousedown', (e) => {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            
+            const mouseX = e.clientX;
+            const mouseY = e.clientY;
+
+            if (mouseY < 80) return; // No contar clics en el HUD
+
+            const dist = Math.hypot(mouseX - target.x, mouseY - target.y);
+
+            if (dist <= target.currentRadius) {
+                hits++;
+                playLaserSound('hit');
+                feedbacks.push(new Feedback(target.x, target.y, '¡PEGADO!', '0, 255, 150'));
+                
+                // Generar chispas
+                for(let i=0; i<25; i++) particles.push(new Particle(target.x, target.y));
+
+                if (maxLifetime > minLifetime) maxLifetime -= accelerationRate;
+                spawnTarget();
+            } else {
+                misses++;
+                playLaserSound('miss');
+                feedbacks.push(new Feedback(mouseX, mouseY, '¡FALLO!', '255, 50, 70'));
+            }
+
+            document.getElementById('hits').innerText = `PEGADOS: ${hits}`;
+            document.getElementById('misses').innerText = `FALLADOS: ${misses}`;
+            document.getElementById('speed').innerText = `TIEMPO: ${maxLifetime.toFixed(2)}s`;
+        });
+
+        // Bucle de Renderizado
+        let lastTime = Date.now();
+        function loop() {
+            const now = Date.now();
+            const dt = (now - lastTime) / 1000;
+            lastTime = now;
+
+            ctx.fillStyle = '#0a0f19';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Dibujar espacio y estrellas
+            stars.forEach(star => {
+                star.y += star.speed;
+                if(star.y > canvas.height) star.y = 0;
+                ctx.beginPath();
+                ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+                ctx.fill();
+            });
+
+            // Actualizar juego
+            target.update(dt);
+            if (target.timer <= 0) {
+                misses++;
+                playLaserSound('miss');
+                feedbacks.push(new Feedback(target.x, target.y, '¡LENTO!', '255, 50, 70'));
+                document.getElementById('misses').innerText = `FALLADOS: ${misses}`;
+                spawnTarget();
+            }
+
+            particles = particles.filter(p => p.alpha > 0);
+            particles.forEach(p => { p.update(); p.draw(); });
+
+            feedbacks = feedbacks.filter(f => f.alpha > 0);
+            feedbacks.forEach(f => { f.update(); f.draw(); });
+
+            target.draw();
+
+            requestAnimationFrame(loop);
+        }
+        loop();
+    </script>
+</body>
+</html>
